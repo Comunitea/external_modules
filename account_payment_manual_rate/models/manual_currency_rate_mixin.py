@@ -152,9 +152,7 @@ class ManualCurrencyRateMixin(models.AbstractModel):
     def _manual_rate_applies(self):
         self.ensure_one()
         return bool(
-            self.manual_rate_available
-            and self.use_manual_rate
-            and self.manual_rate > 0
+            self.manual_rate_available and self.use_manual_rate and self.manual_rate > 0
         )
 
     def _manual_rate_convert(self, amount):
@@ -166,6 +164,27 @@ class ManualCurrencyRateMixin(models.AbstractModel):
         """Reset the rate to the one defined in the system."""
         for record in self:
             record.manual_rate = record._get_system_manual_rate()
+        if self._transient and len(self) == 1:
+            # Buttons in a dialog close it unless an action is returned
+            return self._manual_rate_reopen_wizard_action()
+        return True
+
+    def _manual_rate_reopen_wizard_action(self):
+        """Return the action to show the wizard again after a button."""
+        self.ensure_one()
+        return {
+            "type": "ir.actions.act_window",
+            "name": self._manual_rate_wizard_title(),
+            "res_model": self._name,
+            "res_id": self.id,
+            "view_mode": "form",
+            "views": [(False, "form")],
+            "target": "new",
+            "context": self.env.context,
+        }
+
+    def _manual_rate_wizard_title(self):
+        return self.env["ir.model"]._get(self._name).name
 
     def _manual_rate_vals(self):
         self.ensure_one()

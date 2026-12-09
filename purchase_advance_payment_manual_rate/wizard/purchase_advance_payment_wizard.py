@@ -27,12 +27,18 @@ class AccountVoucherWizardPurchase(models.TransientModel):
 
     @api.depends("manual_rate")
     def _compute_currency_amount(self):
-        super()._compute_currency_amount()
+        res = super()._compute_currency_amount()
         for wizard in self:
             if wizard._manual_rate_applies():
                 wizard.currency_amount = wizard.currency_id.round(
                     wizard.amount_advance * wizard.manual_rate
                 )
+        return res
+
+    def _manual_rate_wizard_title(self):
+        return self.env.ref(
+            "purchase_advance_payment.action_view_account_voucher_wizard"
+        ).name
 
     def _prepare_payment_vals(self, purchase):
         vals = super()._prepare_payment_vals(purchase)

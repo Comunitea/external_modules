@@ -10,6 +10,7 @@ from dateutil.relativedelta import relativedelta
 class CashForecast(models.Model):
 
     _name = "cash.forecast"
+    _description = "Cash Forecast"
 
     name = fields.Char('Name', required=True)
     periods = fields.Integer('Number of Periods')
@@ -349,6 +350,7 @@ class CashForecast(models.Model):
 class CashForecastLine(models.Model):
 
     _name = "cash.forecast.line"
+    _description = "Cash Forecast Line"
     prev_line_id = fields.Many2one('cash.forecast.line', 'Previous Line',
                                   readonly=True)
     month = fields.Integer('Month')
