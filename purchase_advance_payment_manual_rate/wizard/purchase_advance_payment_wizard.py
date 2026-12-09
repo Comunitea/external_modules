@@ -36,9 +36,9 @@ class AccountVoucherWizardPurchase(models.TransientModel):
         return res
 
     def _manual_rate_wizard_title(self):
-        return self.env.ref(
+        return self.env["ir.actions.act_window"]._for_xml_id(
             "purchase_advance_payment.action_view_account_voucher_wizard"
-        ).name
+        )["name"]
 
     def _prepare_payment_vals(self, purchase):
         vals = super()._prepare_payment_vals(purchase)
