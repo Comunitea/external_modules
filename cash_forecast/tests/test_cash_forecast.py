@@ -110,17 +110,153 @@ class TestCashForecast(TransactionCase):
         self.assertIn(suspense, accounts)
         if not outstanding:
             self.skipTest('The bank journal has no outstanding account')
-        self.assertIn(outstanding, accounts)
+        if outstanding.reconcile:
+            self.assertNotIn(outstanding, accounts)
+            self.assertIn(outstanding, forecast._get_outstanding_accounts())
+        else:
+            self.assertIn(outstanding, accounts)
 
         base = self._initial_balance(forecast)
         self._post_entry(cash, 100.0, post=False)
         self.assertAlmostEqual(self._initial_balance(forecast), base)
         self._post_entry(cash, 100.0)
         self.assertAlmostEqual(self._initial_balance(forecast), base + 100)
-        self._post_entry(outstanding, 40.0)
-        self.assertAlmostEqual(self._initial_balance(forecast), base + 140)
         self._post_entry(suspense, -30.0)
-        self.assertAlmostEqual(self._initial_balance(forecast), base + 110)
+        self.assertAlmostEqual(self._initial_balance(forecast), base + 70)
+
+    def _create_bank_journal(self):
+        """Bank journal whose manual methods use their own outstanding
+        accounts."""
+        journal = self.env['account.journal'].create({
+            'name': 'Forecast Bank',
+            'code': 'FBNK',
+            'type': 'bank',
+        })
+        for direction in ('in', 'out'):
+            account = self.env['account.account'].create({
+                'name': f'Outstanding {direction}',
+                'code': f'FOUT{direction}',
+                'account_type': 'asset_current',
+                'reconcile': True,
+            })
+            method_lines = journal[
+                f'{direction}bound_payment_method_line_ids'].filtered(
+                lambda x: x.code == 'manual')
+            method_lines.payment_account_id = account
+        return journal
+
+    def test_manual_payment_not_reconciled_is_not_balance(self):
+        """A payment pending of reconciliation with the bank statement is
+        forecast as an item at its date, not as bank balance."""
+        journal = self._create_bank_journal()
+        outstanding = journal.inbound_payment_method_line_ids.filtered(
+            lambda x: x.code == 'manual').payment_account_id
+        forecast = self.env['cash.forecast'].create({
+            'name': 'Test', 'periods': 1, 'period_type': 'month',
+        })
+        self.assertNotIn(outstanding, forecast._get_liquidity_accounts())
+        base = self._initial_balance(forecast)
+        move = self._post_entry(outstanding, 40.0)
+        self.assertAlmostEqual(self._initial_balance(forecast), base)
+        today = fields.Date.today()
+        inputs = forecast._get_move_lines('input', today, today)
+        self.assertIn(move.line_ids.filtered(
+            lambda x: x.account_id == outstanding), inputs)
+        self.assertFalse(
+            move.line_ids & forecast._get_move_lines('output', today, today))
+
+    def test_uploaded_debit_order_forecast_until_reconciled(self):
+        """A debit order uploaded to the bank is forecast as a payment input
+        at its collection date until the bank statement is reconciled."""
+        journal = self._create_bank_journal()
+        outstanding = journal.inbound_payment_method_line_ids.filtered(
+            lambda x: x.code == 'manual').payment_account_id
+        today = fields.Date.today()
+        collection_date = today + relativedelta(days=3)
+        income = self.env['account.account'].search([
+            ('company_ids', 'in', self.env.company.id),
+            ('account_type', '=', 'income'),
+        ], limit=1)
+        invoice = self.env['account.move'].create({
+            'move_type': 'out_invoice',
+            'partner_id': self.env['res.partner'].create(
+                {'name': 'Customer'}).id,
+            'invoice_date': today,
+            'invoice_date_due': today - relativedelta(days=10),
+            'invoice_line_ids': [Command.create({
+                'name': 'Service',
+                'price_unit': 100.0,
+                'account_id': income.id,
+                'tax_ids': False,
+            })],
+        })
+        invoice.action_post()
+        receivable = invoice.line_ids.filtered(
+            lambda x: x.account_id.account_type == 'asset_receivable')
+        mode = self.env['account.payment.mode'].create({
+            'name': 'Test debit',
+            'company_id': self.env.company.id,
+            'payment_method_id': self.env.ref(
+                'account.account_payment_method_manual_in').id,
+            'bank_account_link': 'fixed',
+            'fixed_journal_id': journal.id,
+        })
+        order = self.env['account.payment.order'].create({
+            'payment_mode_id': mode.id,
+            'payment_type': 'inbound',
+            'journal_id': journal.id,
+            'date_prefered': 'fixed',
+            'date_scheduled': collection_date,
+        })
+        payment_line = self.env['account.payment.line'].create({
+            'order_id': order.id,
+            'partner_id': invoice.partner_id.id,
+            'currency_id': invoice.currency_id.id,
+            'move_line_id': receivable.id,
+            'amount_currency': 100.0,
+            'communication': invoice.name,
+            'communication_type': 'normal',
+        })
+        forecast = self.env['cash.forecast'].create({
+            'name': 'Test', 'periods': 1, 'period_type': 'month',
+        })
+        base = self._initial_balance(forecast)
+        order.draft2open()
+        order.open2generated()
+        order.generated2uploaded()
+        self.assertTrue(receivable.reconciled)
+
+        self.assertAlmostEqual(self._initial_balance(forecast), base)
+        self.assertEqual(
+            forecast._get_payment_line('input', today, collection_date),
+            payment_line)
+        self.assertFalse(
+            forecast._get_payment_line('input', today, today))
+        self.assertFalse(
+            forecast._get_payment_line('output', today, collection_date))
+        self.assertFalse(
+            forecast._get_move_lines('input', today, collection_date)
+            & order.payment_ids.move_id.line_ids)
+
+        # The bank statement is reconciled: it is bank balance now
+        pending = order.payment_ids.move_id.line_ids.filtered(
+            lambda x: x.account_id == outstanding)
+        statement_move = self.env['account.move'].create({
+            'move_type': 'entry',
+            'journal_id': journal.id,
+            'line_ids': [
+                Command.create({'account_id': journal.default_account_id.id,
+                                'debit': 100.0}),
+                Command.create({'account_id': outstanding.id,
+                                'credit': 100.0}),
+            ],
+        })
+        statement_move.action_post()
+        (pending | statement_move.line_ids.filtered(
+            lambda x: x.account_id == outstanding)).reconcile()
+        self.assertAlmostEqual(self._initial_balance(forecast), base + 100)
+        self.assertFalse(
+            forecast._get_payment_line('input', today, collection_date))
 
     def test_payment_order_lines_not_counted_twice(self):
         due = fields.Date.today() + relativedelta(days=5)
@@ -128,10 +264,7 @@ class TestCashForecast(TransactionCase):
         bill.action_post()
         payable = bill.line_ids.filtered(
             lambda x: x.account_id.account_type == 'liability_payable')
-        method = self.env['account.payment.method'].search([
-            ('code', '=', 'sepa_credit_transfer'),
-            ('payment_type', '=', 'outbound'),
-        ], limit=1)
+        method = self.env.ref('account.account_payment_method_manual_out')
         mode = self.env['account.payment.mode'].create({
             'name': 'Test transfer',
             'company_id': self.env.company.id,
