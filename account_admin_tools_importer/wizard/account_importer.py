@@ -117,7 +117,8 @@ class AccountAdminToolsImporter(models.TransientModel):
                         logger.debug("Creating new account: %s %s" %
                                      (record_code, record_name))
                         account = self.env['account.account'].with_company(
-                            self.company_id).create(
+                            self.company_id).with_context(
+                            account_admin_tools_importer=True).create(
                             {
                                 'code': record_code,
                                 'name': record_name,
